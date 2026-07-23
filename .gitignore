@@ -50,3 +50,9 @@ Sources/VoiceEngine/ParakeetMLX/weights_bf16/
 # Xcode artifacts
 *.xcodeproj
 *.xcworkspace
+*.pem
+credentials.json
+*_rsa
+.netrc
+.env.*
+.env
