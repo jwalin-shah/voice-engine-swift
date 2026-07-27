@@ -21,23 +21,27 @@ public final class SettingsWindow {
     public func close() { window?.close() }
 }
 
+class SettingsState: ObservableObject {
+    @Published var selectedTab = 0
+    @Published var showingAddVocab = false
+}
+
 struct SettingsView: View {
     let onClose: () -> Void
-    @State private var selectedTab = 0
     @StateObject private var vocabModel = VocabViewModel()
-    @State private var showingAddVocab = false
+    @StateObject private var state = SettingsState()
     @AppStorage("cleanupMode") private var cleanupMode: String = CleanupService.CleanupMode.full.rawValue
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                TabButton(title: "Vocabulary", index: 0, selected: $selectedTab)
-                TabButton(title: "App Commands", index: 1, selected: $selectedTab)
-                TabButton(title: "Cleanup", index: 2, selected: $selectedTab)
-                TabButton(title: "About", index: 3, selected: $selectedTab)
+                TabButton(title: "Vocabulary", index: 0, selected: $state.selectedTab)
+                TabButton(title: "App Commands", index: 1, selected: $state.selectedTab)
+                TabButton(title: "Cleanup", index: 2, selected: $state.selectedTab)
+                TabButton(title: "About", index: 3, selected: $state.selectedTab)
             }.padding(.top, 8)
             Divider()
-            switch selectedTab {
+            switch state.selectedTab {
             case 0: vocabView
             case 1: appCommandsView
             case 2: cleanupView
@@ -52,7 +56,7 @@ struct SettingsView: View {
             HStack {
                 Text("Custom Vocabulary").font(.headline)
                 Spacer()
-                Button("+ Add") { showingAddVocab = true }.buttonStyle(.borderedProminent)
+                Button("+ Add") { state.showingAddVocab = true }.buttonStyle(.borderedProminent)
             }.padding(.horizontal).padding(.top, 12)
             if vocabModel.entries.isEmpty {
                 VStack(spacing: 6) {
@@ -67,7 +71,7 @@ struct SettingsView: View {
                         onDelete: { vocabModel.entries.remove(at: i); vocabModel.save() })
                 } }
             }
-            if showingAddVocab { AddVocabSheet(model: vocabModel, dismiss: { showingAddVocab = false }) }
+            if state.showingAddVocab { AddVocabSheet(model: vocabModel, dismiss: { state.showingAddVocab = false }) }
         }
     }
 
@@ -144,20 +148,24 @@ struct VocabRow: View {
     }
 }
 
+class AddVocabState: ObservableObject {
+    @Published var trigger = ""
+    @Published var replacement = ""
+}
+
 struct AddVocabSheet: View {
     @ObservedObject var model: VocabViewModel
     let dismiss: () -> Void
-    @State private var trigger = ""
-    @State private var replacement = ""
+    @StateObject private var state = AddVocabState()
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                TextField("Word model hears...", text: $trigger).textFieldStyle(.roundedBorder)
+                TextField("Word model hears...", text: $state.trigger).textFieldStyle(.roundedBorder)
                 Image(systemName: "arrow.right").foregroundColor(.secondary)
-                TextField("Replacement...", text: $replacement).textFieldStyle(.roundedBorder)
+                TextField("Replacement...", text: $state.replacement).textFieldStyle(.roundedBorder)
                 Button("Add") {
-                    guard !trigger.isEmpty, !replacement.isEmpty else { return }
-                    model.entries.append(VocabularyService.VocabEntry(trigger: trigger, replacement: replacement))
+                    guard !state.trigger.isEmpty, !state.replacement.isEmpty else { return }
+                    model.entries.append(VocabularyService.VocabEntry(trigger: state.trigger, replacement: state.replacement))
                     model.save()
                     dismiss()
                 }.buttonStyle(.borderedProminent)

@@ -7,11 +7,13 @@ The exported model accepts:
   - attn_mask (float32, [1,1,1,128]) — causal self-attention mask
   - cos/sin (float32, [1,1,1,32]) — RoPE for current step
   - write_onehot (float32, [1,1,128,1]) — selects which position to write self-kv
-  - cross_k (float16, [6,1,8,500,36]) — cross-attention keys per layer
+    - cross_k (float16, [6,1,8,500,36]) — cross-attention keys per layer
   - cross_v (float16, [6,1,8,500,36]) — cross-attention values per layer
   - cross_mask (float16, [1,1,1,500]) — cross-attention mask
+  - self_k_in (float16, [6,1,8,128,36]) — self-attention keys cache
+  - self_v_in (float16, [6,1,8,128,36]) — self-attention values cache
 
-States: self_k, self_v (float16) — self-attention KV cache
+Outputs: logits, self_k_out, self_v_out
 """
 
 import os, sys, shutil
@@ -41,19 +43,15 @@ class Decoder(torch.nn.Module):
         self.decoder = full.model.decoder
         self.proj_out = full.proj_out
         for p in self.parameters(): p.requires_grad = False
-        # Self-KV states (fp16 — required by CoreML StateType)
-        self.register_buffer("self_k", torch.zeros(NL, 1, H, S_MAX, D, dtype=torch.float16))
-        self.register_buffer("self_v", torch.zeros(NL, 1, H, S_MAX, D, dtype=torch.float16))
         self.eval()
 
     def forward(self, input_ids, attn_mask, cos, sin, write_onehot,
-                cross_k, cross_v, cross_mask):
+                cross_k, cross_v, cross_mask, self_k_in, self_v_in):
         B, T = 1, 1
         hs = self.decoder.embed_tokens(input_ids)
 
-        # Read state ONCE at start
-        sk_state = self.self_k.to(torch.float32)
-        sv_state = self.self_v.to(torch.float32)
+        sk_state = self_k_in.to(torch.float32)
+        sv_state = self_v_in.to(torch.float32)
         w = write_onehot
 
         new_sk_layers = []
@@ -100,14 +98,11 @@ class Decoder(torch.nn.Module):
             mlp = layer.mlp.fc1(h); up, gate = mlp.chunk(2, dim=-1)
             hs = res + layer.mlp.fc2(torch.nn.functional.silu(gate) * up)
 
-        # Write ALL state at end (batched) — CoreML maps to single update_state op
         full_new_sk = torch.stack(new_sk_layers, dim=0).to(torch.float16)
         full_new_sv = torch.stack(new_sv_layers, dim=0).to(torch.float16)
-        self.self_k[:] = full_new_sk
-        self.self_v[:] = full_new_sv
 
         hs = self.decoder.norm(hs)
-        return self.proj_out(hs)
+        return self.proj_out(hs), full_new_sk, full_new_sv
 
 
 def export():
@@ -123,6 +118,8 @@ def export():
         torch.zeros(NL, 1, H, S_ENC_MAX, D, dtype=torch.float16),
         torch.zeros(NL, 1, H, S_ENC_MAX, D, dtype=torch.float16),
         torch.zeros(1, 1, 1, S_ENC_MAX, dtype=torch.float16),
+        torch.zeros(NL, 1, H, S_MAX, D, dtype=torch.float16),
+        torch.zeros(NL, 1, H, S_MAX, D, dtype=torch.float16),
     ))
     print("   JIT trace OK")
 
@@ -137,11 +134,13 @@ def export():
             ct.TensorType(name="cross_k", shape=(NL, 1, H, S_ENC_MAX, D), dtype=np.float16),
             ct.TensorType(name="cross_v", shape=(NL, 1, H, S_ENC_MAX, D), dtype=np.float16),
             ct.TensorType(name="cross_mask", shape=(1, 1, 1, S_ENC_MAX), dtype=np.float16),
+            ct.TensorType(name="self_k_in", shape=(NL, 1, H, S_MAX, D), dtype=np.float16),
+            ct.TensorType(name="self_v_in", shape=(NL, 1, H, S_MAX, D), dtype=np.float16),
         ],
-        outputs=[ct.TensorType(name="logits", dtype=np.float32)],
-        states=[
-            ct.StateType(name="self_k", wrapped_type=ct.TensorType(shape=(NL, 1, H, S_MAX, D), dtype=np.float16)),
-            ct.StateType(name="self_v", wrapped_type=ct.TensorType(shape=(NL, 1, H, S_MAX, D), dtype=np.float16)),
+        outputs=[
+            ct.TensorType(name="logits", dtype=np.float32),
+            ct.TensorType(name="self_k_out", dtype=np.float16),
+            ct.TensorType(name="self_v_out", dtype=np.float16),
         ],
         compute_units=ct.ComputeUnit.CPU_ONLY,
         minimum_deployment_target=ct.target.iOS18,
@@ -156,15 +155,15 @@ def export():
     mlmodel = ct.models.MLModel(str(path), compute_units=ct.ComputeUnit.CPU_ONLY)
     spec = mlmodel.get_spec()
     ins = {i.name for i in spec.description.input}
+    outs = {o.name for o in spec.description.output}
     sts = {s.name for s in spec.description.state}
     assert "cross_k" in ins, f"cross_k missing. Inputs: {sorted(ins)}"
-    assert "cross_v" in ins
-    assert "cross_mask" in ins
-    assert "self_k" in sts
-    assert "cross_k" not in sts
+    assert "self_k_in" in ins
+    assert "self_k_out" in outs
+    assert len(sts) == 0, f"Expected 0 states, got: {sts}"
     print(f"   Inputs: {sorted(ins)}")
-    print(f"   States: {sorted(sts)}")
-    print("   PASS: cross-kv are INPUTS, self-kv are STATES")
+    print(f"   Outputs: {sorted(outs)}")
+    print("   PASS: cross-kv and self-kv are INPUTS/OUTPUTS, 0 states")
 
 
 if __name__ == "__main__":

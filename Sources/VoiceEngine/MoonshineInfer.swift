@@ -633,30 +633,18 @@ public final class MoonshineEngine: @unchecked Sendable {
         }
         dbg("guard passed")
 
-        let state = decoder.makeState()
-        dbg("state created")
-
-        // Convert cross-KV to fp16 (needed for both stateful and nonstateful paths).
+        // Convert cross-KV to fp16
         guard let crossK16 = f32to16(crossK),
               let crossV16 = f32to16(crossV),
               let crossMask16 = f32to16(crossMask) else {
             throw MoonshineError.inferenceFailed("float32->float16 conversion failed")
         }
-        dbg("f32to16 complete — cross_k=\(crossK16.count) cross_v=\(crossV16.count) cross_mask=\(crossMask16.count)")
 
-        // Write cross-KV: to state if stateful decoder, as inputs if nonstateful.
-        if useStateful {
-            state.withMultiArray(for: "cross_k") { ml in
-                memcpy(ml.dataPointer, crossK16.dataPointer, ml.count * 2)
-            }
-            state.withMultiArray(for: "cross_v") { ml in
-                memcpy(ml.dataPointer, crossV16.dataPointer, ml.count * 2)
-            }
-            state.withMultiArray(for: "cross_mask") { ml in
-                memcpy(ml.dataPointer, crossMask16.dataPointer, ml.count * 2)
-            }
-            dbg("cross-KV written to state")
-        }
+        // Create self-KV buffers
+        let selfKIn = try MLMultiArray(shape: [NSNumber(value: arch.NL), 1, NSNumber(value: arch.H), NSNumber(value: arch.S_MAX), NSNumber(value: arch.D)], dataType: .float16)
+        let selfVIn = try MLMultiArray(shape: [NSNumber(value: arch.NL), 1, NSNumber(value: arch.H), NSNumber(value: arch.S_MAX), NSNumber(value: arch.D)], dataType: .float16)
+        memset(selfKIn.dataPointer, 0, selfKIn.count * 2)
+        memset(selfVIn.dataPointer, 0, selfVIn.count * 2)
 
         let BOS: Int32 = 1
         let EOS: Int32 = 2
@@ -688,26 +676,32 @@ public final class MoonshineEngine: @unchecked Sendable {
             // Update attn_mask: unlock current position.
             if step > 0 { attnPtr[step] = 0.0 }
 
-            // Build input dict — omit cross-KV if stateful (already in state).
-            var inputDict: [String: Any] = [
+            // Build input dict
+            let inputDict: [String: Any] = [
                 "input_ids": inputIds,
                 "attn_mask": attnMask,
                 "cos": cosML,
                 "sin": sinML,
                 "write_onehot": onehot,
+                "cross_k": crossK16,
+                "cross_v": crossV16,
+                "cross_mask": crossMask16,
+                "self_k_in": selfKIn,
+                "self_v_in": selfVIn,
             ]
-            if !useStateful {
-                inputDict["cross_k"] = crossK16
-                inputDict["cross_v"] = crossV16
-                inputDict["cross_mask"] = crossMask16
-            }
             let input = try MLDictionaryFeatureProvider(dictionary: inputDict)
 
-            let pred = try decoder.prediction(from: input, using: state)
+            let pred = try decoder.prediction(from: input)
 
-            guard let logitsML = pred.featureValue(for: "logits")?.multiArrayValue else {
-                throw MoonshineError.inferenceFailed("nil logits at step \(step)")
+            guard let logitsML = pred.featureValue(for: "logits")?.multiArrayValue,
+                  let skOut = pred.featureValue(for: "self_k_out")?.multiArrayValue,
+                  let svOut = pred.featureValue(for: "self_v_out")?.multiArrayValue else {
+                throw MoonshineError.inferenceFailed("nil logits or state at step \(step)")
             }
+
+            // Copy out self-KV into the inputs for the next iteration
+            memcpy(selfKIn.dataPointer, skOut.dataPointer, selfKIn.count * 2)
+            memcpy(selfVIn.dataPointer, svOut.dataPointer, selfVIn.count * 2)
 
             let vocabSize = logitsML.shape[2].intValue
             let ptr = logitsML.dataPointer.bindMemory(to: Float.self, capacity: vocabSize)
