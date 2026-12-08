@@ -84,10 +84,10 @@ VoiceEngine itself does **not** require Accessibility permission.
 ## Benchmark
 
 ```bash
-./.build/release/voice-engine --file test_audio.wav
+./.build/release/voice-engine --file /path/to/local.wav
 ```
 
-Measures end-to-end: audio load → encoder → KV projection → decoder loop → token decode.
+This commit does not include `test_audio.wav`. Pass a local WAV. The `--file` form is accepted by `Sources/voice/main.swift`. The command measures end-to-end: audio load → encoder → KV projection → decoder loop → token decode.
 
 ## Moonshine CoreML Pipeline
 
@@ -106,20 +106,7 @@ The production dictation path is a single Swift process:
 5. Adjacent chunk text is deduplicated at sentence boundaries before `Paster`
    injects the final transcript into the focused app.
 
-The root Python scripts are audit and benchmark helpers for the same model
-artifacts in `~/.cache/moonshine-coreml/tiny-streaming/`:
-
-| Script | Purpose |
-|---|---|
-| `bench.py` | Loads `encoder.mlpackage`, `decoder_stateful.mlpackage`, and `cross_kv_weights.npz`, then reports per-stage timings for one audio window. |
-| `chunk_transcribe.py` | Runs long WAV files through `bench.py`'s model wrapper using the same 10 second chunking and overlap-dedup strategy. It validates mono 16 kHz WAV input before model loading, accepting either 16-bit PCM or the Swift app's archived 32-bit float WAVs. |
-| `bench_full.py` | Wraps `bench.py --json` and adds wall-clock and child-process peak RSS measurements. |
-| `bench_libri.py` | Runs `bench.py` over LibriSpeech test-clean WAVs, compares transcripts to LibriSpeech references, and summarizes timings by duration bucket. Defaults to `/tmp/librispeech/test-clean`; use `--wav-dir` and `--limit` for targeted runs. |
-| `export_dataset.py` | Exports labeled VoiceEngine recordings from `~/Library/Logs/voice-engine/audio` to JSONL and can compare stored transcripts against Whisper. |
-
-`chunk_transcribe.py` does not run VAD itself; use the Swift app path when
-validating VAD behavior. Full Python inference requires `./bin/setup` to
-populate the CoreML model cache.
+`./bin/setup` runs `Scripts/export_models.py` and `Scripts/export_decoder.py`. Those two files are in this commit. The root scripts `bench.py`, `chunk_transcribe.py`, `bench_full.py`, `bench_libri.py`, `export_dataset.py`, and `gen_wav.py` are not. `bench_all.sh` calls `gen_wav.py` and `bench.py`, so it is not a working substitute. Full Python inference still requires `./bin/setup` to populate `~/.cache/moonshine-coreml/tiny-streaming/`.
 
 ## Model details
 
@@ -146,7 +133,6 @@ populate the CoreML model cache.
 
 ## Related
 
-- [jwalin-shah/voice](https://github.com/jwalin-shah/voice) — Original Python STT stack
 - [Moonshine](https://github.com/usefulsensors/moonshine) — Fast on-device ASR model
-- [machine-scratch/design/issue-007-logs-daemon.md](../design/issue-007-logs-daemon.md)
-- [machine-scratch/design/issue-008-orchestrator.md](../design/issue-008-orchestrator.md)
+
+`https://github.com/jwalin-shah/voice` is not a public page (GET 404). `design/issue-007-logs-daemon.md` and `design/issue-008-orchestrator.md` are not in this repository.
