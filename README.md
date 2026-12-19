@@ -1,8 +1,16 @@
-# VoiceEngine
+# Voice Engine · Offline dictation for macOS
 
-**v0.1** — Zero-latency, fully-local dictation menubar app. Right Shift (via Karabiner) → speak → Right Shift again → text appears in your focused app.
+Press Right Shift with the Karabiner shortcut configured, say “Review the lease tests,” then press it again. The focused editor receives the transcript.
 
-No clipboard. No network. No Python at inference time.
+```text
+Microphone → Swift audio capture → Moonshine on Core ML
+                                            ↓
+Focused app ← Command-V ← macOS clipboard ← transcript
+```
+
+**Clipboard behavior** · The [app controller](Sources/VoiceEngine/AppController.swift) passes the transcript to [Paster](Sources/VoiceEngine/Paster.swift). A successful paste replaces the clipboard. Anything that monitors the system clipboard may see the text.
+
+[Inference](Sources/VoiceEngine/MoonshineInfer.swift) runs locally after model setup. The encoder uses the Neural Engine and the decoder runs on the CPU. No Python process is required for inference.
 
 > **Definition of Done (v0.1):** Right Shift dictation (via Karabiner) transcribes local audio via
 > Moonshine-tiny and injects text into the focused app; builds from a clean
@@ -21,7 +29,7 @@ No clipboard. No network. No Python at inference time.
 │            → AudioCapture (64-frame buffers, 1.3ms)     │
 │            → MoonshineEngine (CoreML encoder ANE +      │
 │              decoder CPU, Accelerate KV projection)      │
-│            → Paster (voice-typer keystroke injection)    │
+│            → Paster (macOS clipboard and Command-V)      │
 │            → HUD overlay (1.5s fade)                    │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -121,7 +129,7 @@ The production dictation path is a single Swift process:
 
 1. **Decoder is CPU_ONLY** — ANE rejects large stateful tensors. Retry on macOS 15+.
 2. **No streaming partials** — text appears after you stop recording.
-3. **Paste uses simulated keystrokes** — fast enough for typical dictation (1–2 sentences).
+3. **Paste replaces the clipboard.** Save anything you want to keep before dictating.
 
 ## Next steps
 
